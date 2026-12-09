@@ -6,6 +6,7 @@ export default {
   apiVersion: 1,
   start({db}) {
     return {delivery: {
+      handoff(caller, input) { return { ...input, caller }; },
       status() { return {phase:"fixture"}; },
       append() { throw new Error("No delivery ledger in the host fixture"); },
       mergeReadiness(ticket) {

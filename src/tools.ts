@@ -3373,6 +3373,20 @@ ${found.description}`, `this takes away something ${found.scope === "global" ? "
 		}
 	}
 
+	if (manager.delivery?.handoff && live.trust === "owner" && !behalf) tools.push(
+		defineTool({
+			name: "delivery_handoff",
+			label: "Register delivery PR",
+			description: "Register the PR opened by this coder task with the installed delivery service. Use the ticket key, PR URL and full commit SHA.",
+			parameters: Type.Object({ ticket: Type.String(), pr: Type.String(), head: Type.String() }, { additionalProperties: false }),
+			execute: async (_id, p) => {
+				if (profile.leaf) throw new Error(NOT_A_SUBAGENTS);
+				const task = run().task;
+				return ok(JSON.stringify(manager.delivery!.handoff!({ agent: task.agent, task: task.id }, { ticket: p.ticket, pr: p.pr, head: p.head })));
+			},
+		}),
+	);
+
 	if (manager.delivery && isMain && live.trust === "owner" && !behalf) tools.push(
 		defineTool({
 			name: "delivery_status",
