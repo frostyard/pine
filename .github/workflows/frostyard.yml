@@ -1,0 +1,49 @@
+name: Frostyard clients
+on:
+  push:
+    branches: [frostyard/stable]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  daemon:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci && npm run check && npm run build
+      - name: Initialize Linux sandbox
+        run: node src/cli.ts init --yes
+        env:
+          PINE_HOME: ${{ runner.temp }}/test-pine
+          PINE_SKIP_DOWNLOADS: "1"
+      - run: npm test -- --test-reporter=spec
+  clients:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci && npm ci --prefix desktop && npm ci --prefix web
+      - run: npm run check --prefix desktop && npm run check --prefix web
+      - name: Build browser client
+        run: npm run build --prefix web && tar -C web/dist -czf pine-web.tar.gz .
+      - name: Package Linux desktop
+        run: node desktop/scripts/pack.mjs --dist --arch x64
+      - run: node desktop/scripts/smoke.mjs
+      - run: sha256sum desktop/release/*.AppImage desktop/release/*.deb pine-web.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frostyard-pine-linux-web
+          if-no-files-found: error
+          path: |
+            desktop/release/*.AppImage
+            desktop/release/*.deb
+            pine-web.tar.gz
+            SHA256SUMS
