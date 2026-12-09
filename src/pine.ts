@@ -178,7 +178,11 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			}
 			return saved.id;
 		},
-	}));
+	}), (agent,session,text,data) => {
+		if (!cfg.agents[agent] || !ownerWrites(session) || !db.isTransaction) throw new Error("Expected a module transaction and a configured owner board");
+		const board = boards.ensure("local",agent,session,"");
+		return boards.post(board,{kind:"task",text,data,by:"service",trust:"owner",long:true,deferEvent:true}).id;
+	});
 
 	await agents.init();
 	// eslint-disable-next-line prefer-const
