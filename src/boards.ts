@@ -411,9 +411,9 @@ export class Boards {
 	}
 
 	/** At the daemon's start: a task held by a run that is no longer running is open again. */
-	releaseStale(running: (run: number) => boolean): number {
+	releaseStale(running: (run: number) => boolean, externallyHeld?: (item: number) => boolean): number {
 		const held = this.db.prepare("SELECT id, run FROM board_items WHERE state = 'taken'").all() as Array<{ id: number; run: number | null }>;
-		const stale = held.filter((h) => h.run === null || !running(h.run));
+		const stale = held.filter((h) => h.run === null ? !externallyHeld?.(h.id) : !running(h.run));
 		for (const h of stale) this.reopen(h.id);
 		return stale.length;
 	}

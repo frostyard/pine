@@ -133,7 +133,11 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	};
 	const approvals = new Approvals(bus, log.child("approvals"), cfg.security.approvalTimeoutMs);
 	const agents = new AgentManager({ cfg, bus, state, kv, tasks, boards, approvals, log: log.child("agents") });
-	agents.daemonServices = await loadDaemonModule(opts.daemonModule ?? process.env.PINE_DAEMON_MODULE, db, log);
+	agents.daemonServices = await loadDaemonModule(opts.daemonModule ?? process.env.PINE_DAEMON_MODULE, db, log, (id, change) => {
+		const item = boards.item(id);
+		const board = item && boards.get(item.board);
+		if (board && item) boards.onChange?.(board, change, item);
+	});
 
 	const complete = async (o: CompleteOptions): Promise<string> => {
 		const ref = o.model ?? cfg.defaults.model ?? Object.values(cfg.agents)[0].model;

@@ -1099,7 +1099,7 @@ export class AgentManager {
 		for (const t of this.tasks.byStatus("pending")) this.enqueue(t);
 		this.batchesLeft();
 		// A task of a board that a run of the last start still held is open again: no run survived.
-		this.boards.releaseStale(() => false);
+		this.boards.releaseStale(() => false, this.daemonServices?.holdsBoardItem);
 		this.goals.restore();
 		this.swarms.restore();
 		// Commands in the background went on without the daemon: those that ended meanwhile are told now, the others when they end.

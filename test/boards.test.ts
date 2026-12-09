@@ -820,3 +820,18 @@ test("boards: board_remove scopes, approvals, sub-agent/untrusted refusal and st
 	stop = true;
 	await h.close();
 });
+
+test("startup keeps a confirmed external claim and reopens abandoned local or external claims", () => {
+	const db = new DatabaseSync(":memory:");
+	const boards = new Boards(db);
+	const b = boards.ensure("local", "main", "main", "");
+	const post = () => boards.post(b, { kind: "task", by: "owner", trust: "owner", text: "Recommendation" }).id;
+	const held = post(), lost = post(), local = post();
+	db.prepare("UPDATE board_items SET state='taken', holder='helper' WHERE id IN (?,?)").run(held, lost);
+	boards.claim(b, { id: local, holder: "helper", run: 1 });
+	assert.equal(boards.releaseStale(() => false, id => id !== lost), 2);
+	assert.equal(boards.item(held)?.state, "taken");
+	assert.equal(boards.item(lost)?.state, "open");
+	assert.equal(boards.item(local)?.state, "open");
+	db.close();
+});
