@@ -505,7 +505,9 @@ export class HttpServer {
 				const previous = receipt === undefined ? undefined : this.tasks.get(receipt);
 				if (receipt !== undefined && previous?.agent !== parts[1]) throw new HttpError(409, "the original keyed task is no longer available");
 				// "steer": if the conversation is working, the message goes into that work instead of waiting behind it.
-				const task = previous ?? this.manager.submit({ agent: parts[1], idempotencyKey: key, prompt: body.prompt, session: body.session, trust: "owner", kind: "prompt", priority: 10, attachments: Array.isArray(body.attachments) ? body.attachments : undefined, whenBusy: body.whenBusy === "steer" ? "steer" : undefined, mentions: Array.isArray(body.mentions) ? body.mentions : undefined, quotes: quotes?.length ? quotes : undefined, via: body.via === "app" ? "app" : undefined });
+				const service = !previous && !quotes?.length && !body.attachments?.length && !body.mentions?.length
+					? this.manager.ownerChat(parts[1], body.session ?? "main", body.prompt, key) : undefined;
+				const task = previous ?? service ?? this.manager.submit({ agent: parts[1], idempotencyKey: key, prompt: body.prompt, session: body.session, trust: "owner", kind: "prompt", priority: 10, attachments: Array.isArray(body.attachments) ? body.attachments : undefined, whenBusy: body.whenBusy === "steer" ? "steer" : undefined, mentions: Array.isArray(body.mentions) ? body.mentions : undefined, quotes: quotes?.length ? quotes : undefined, via: body.via === "app" ? "app" : undefined });
 				if (body.wait === false) return send(202, { task: task.id, steered: task.meta.steered });
 				res.setTimeout(0);
 				res.once("close", () => !res.writableEnded && body.cancelOnDisconnect && this.manager.cancel(task.id));

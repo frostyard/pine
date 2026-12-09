@@ -1,6 +1,6 @@
 # Boards and swarms
 
-A board is a shared SQLite list of **tasks** and **notes** for an agent and its sub-agents, or across multiple agents. One run holds a task at a time; claims belong to a daemon task run and release automatically when that run ends or pine restarts. View boards in the Pine app's Board tab ([desktop.md](desktop.md)), with `/board` in the TUI ([tui.md](tui.md)), or through the control API.
+A board is a shared SQLite list of **tasks** and **notes** for an agent and its sub-agents, or across multiple agents. One run holds a task at a time; local claims release when the run ends or Pine restarts. A daemon module can keep a task in progress across a restart while its external worker owns it. View boards in the Pine app's Board tab ([desktop.md](desktop.md)), with `/board` in the TUI ([tui.md](tui.md)), or through the control API.
 
 ## Scopes
 
@@ -32,7 +32,7 @@ Board actions live in the `pine_board` tool family (`boards` is in `pine_list`; 
 | State | Meaning |
 |---|---|
 | `open` | Unclaimed. *Ready* once every task in `after` is `done`. |
-| `taken` | Held by one active daemon run; reopened automatically if the run ends unsettled or pine restarts. |
+| `taken` | An agent is working on it. Pine releases stale local claims on restart and preserves confirmed external worker claims. |
 | `done` | Settled with a result. |
 | `failed` | Settled with a reason; tasks waiting on it stay blocked until it is reopened or removed. |
 | `blocked` | Waiting for an answer from the coordinator (`board_answer`) or the owner (Board tab / API). |

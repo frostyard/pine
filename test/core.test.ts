@@ -473,3 +473,22 @@ test("Kv prefix range scans (keys, entries, forget) match exact prefixes across 
 	assert.deepEqual(kv.keys("🚀:"), []);
 	assert.equal(kv.get("🚀;2"), "emoji-other");
 });
+
+test("a lost service report acknowledgement reuses the visible turn in the original chat after reopen", (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-chat-report-"));
+	let db = openDb(dir);
+	t.after(() => { db.close(); fs.rmSync(dir, {recursive: true, force: true}); });
+	let tasks = new TaskStore(db);
+	const origin = tasks.recordOwnerChat("main", "work", "Please dispatch", undefined, () => "Queued");
+	const report = tasks.recordServiceReport("module", "blocked-sha", origin, "Review result", "Owner requires an ADR");
+	db.close();
+	db = openDb(dir);
+	tasks = new TaskStore(db);
+	assert.deepEqual(tasks.recordServiceReport("module", "blocked-sha", origin, "Review result", "Replay"), {id: report.id, created: false});
+	const turns = tasks.list({agent: "main", session: "work"});
+	assert.equal(turns.length, 2);
+	assert.equal(turns[0].kind, "notify");
+	assert.equal(turns[0].result, "Owner requires an ADR");
+	assert.equal(turns[0].meta.trust, "untrusted");
+	assert.throws(() => tasks.recordServiceReport("module", "blocked-sha", {...origin, id: 999}, "Review result", "Wrong chat"), /different origin/);
+});

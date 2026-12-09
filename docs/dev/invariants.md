@@ -768,8 +768,10 @@ what was written, never more. The board tools are registered where `Profile.boar
 in the owner's conversations, and for a run from outside only where its agent's `untrusted`
 profile opts in; such a run makes no board beyond its own conversation, and neither does a
 sub-agent. A task is held by a run of pine's, never by an agent's word: `boardsAfter` settles
-or gives back what a run still holds when it ends, and `init` gives back everything after a
-restart. Do not add a claim that outlives its run, and do not let a tool settle a task for
+or gives back what a local run still holds when it ends. On restart, `init` releases stale
+local claims. A trusted daemon module may confirm a claim against its durable external worker
+receipt. Such a claim has a holder and no local run ID. Pine releases it if the module cannot
+confirm it. Do not add a claim that outlives its run, and do not let a tool settle a task for
 another run. Two things are no exception to that, since they touch nobody's claim: the owner's
 hand through the control API, and the conversation that gave out the work closing a task of
 its own board that no run holds (a question it can settle itself: `board_done`). A question on a

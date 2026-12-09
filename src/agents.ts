@@ -1099,7 +1099,7 @@ export class AgentManager {
 		for (const t of this.tasks.byStatus("pending")) this.enqueue(t);
 		this.batchesLeft();
 		// A task of a board that a run of the last start still held is open again: no run survived.
-		this.boards.releaseStale(() => false);
+		this.boards.releaseStale(() => false, this.daemonServices?.holdsBoardItem);
 		this.goals.restore();
 		this.swarms.restore();
 		// Commands in the background went on without the daemon: those that ended meanwhile are told now, the others when they end.
@@ -5674,6 +5674,25 @@ export class AgentManager {
 			turn.asked.push(q);
 		}
 		return [...turns.values()];
+	}
+
+	/** Authenticated HTTP ingress only. Internal prompts, schedules and delegation use submit. */
+	ownerChat(agent: string, session: string, text: string, key?: string): Task | undefined {
+		const cfg = this.cfg.agents[agent];
+		if (agent !== mainAgentId(this.cfg) || !cfg || session === "new" || session !== sessionKey(session) ||
+			!ownerWrites(session) || cfg.ownerDecisionInbox === session || cfg.mergeApprovalSessions?.[session]) return;
+		const action = this.daemonServices?.ownerChat?.({agent,session,text});
+		if (!action) return;
+		const posted: Array<{board: Board; item: BoardItem}> = [];
+		const task = this.tasks.recordOwnerChat(agent,session,text,key,id => action(id, body => {
+			const board = this.boards.ensure("local", agent, "main", "");
+			const item = this.boards.post(board, {kind:"task", text:body, by:"owner", trust:"owner", long:true, deferEvent:true});
+			posted.push({board,item});
+			return item.id;
+		}));
+		for (const {board,item} of posted) this.boardChanged(board,"posted",item);
+		this.bus.publish(`agent/${agent}/done`, {agent,session,task:task.id,root:task.id,kind:task.kind,depth:0,status:"done",text:task.result}, {source:"service"});
+		return task;
 	}
 
 	requestOwnerDecision(key: string) {
