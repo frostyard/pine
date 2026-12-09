@@ -2,6 +2,8 @@ name: Frostyard clients
 on:
   push:
     branches: [frostyard/stable]
+  pull_request:
+    branches: [frostyard/stable]
   workflow_dispatch:
 permissions:
   contents: read
