@@ -6,6 +6,28 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 - **Encoding & limits:** JSON request/response bodies require `Content-Type: application/json` (`415` otherwise); errors return `{ "error": "..." }`. Default max body is **1 MB** (**64 MB** on `/agents/<id>/prompt`, `/agents/<id>/view/write`, `/home/write`, `/agents/<id>/design/import-file`, and `/agents/<id>/design/frame/write`). `session` defaults to `"main"`.
 - **Browser guards:** Authenticated routes reject requests with `Origin` or `Sec-Fetch-Site` headers (`403`) and require a loopback or configured `Host` header (`403`).
 
+## Delivery tickets
+
+The Frostyard delivery service is a separately installed daemon module. In the service environment set `PINE_DAEMON_MODULE` to the absolute path of the installed package’s `dist/index.js` and restart Pine. Existing pilot homes keep their ledgers and grants. Issue a fresh owner question after migrating from the built-in provider. Previously issued questions lack the installed provider’s identity.
+
+The fork accepts one operator-selected v1 module per daemon. The entry exports a default object with a stable `id`, `apiVersion: 1`, and a synchronous `start({db, log, RequestError})` function. It may return `resolveOwnerDecision(key)`, the existing delivery API adapter, and a shutdown callback. Approval handlers use Pine’s SQLite connection so the receipt and settled answer commit together. Modules run with daemon privileges. Install trusted code in an operator-controlled directory outside agent workspaces. A missing configured entry or incompatible API version fails startup. Leaving the variable unset starts Pine without module services.
+
+| Name | Use |
+|---|---|
+| `delivery_status` | In an owner conversation with the main agent, look up a blocked delivery ticket by key. Returns the slot, current round and ordered receipts. |
+| `GET /delivery/<ticket>` | Read the same status through the owner control API. |
+| `POST /delivery/<ticket>/events` | Record an owner-authenticated replay input with a positive consecutive `revision` and an `event`. Repeating an identical revision is safe. A conflicting revision, head, round or slot claim returns 409. |
+
+A pilot agent can reserve named conversations for merge approvals with `"mergeApprovalSessions": {"merge-inbox": "ticket-key"}` in its agent.json. Call `POST /delivery/<ticket>/merge-question` with `{agent, session}` to issue or retrieve the current question. Pine records it directly and starts no agent. It requires a matching owner verdict and a green owner-API observation at `label/current`. The question binds the ticket, PR, head, ledger revision and observation revision. Reposting identical observation data preserves the binding. Changing the observation or its writer invalidates it, even if the same data returns later.
+
+Reply to the specific ID through `POST /questions/<id>/answer`. A stale answer returns HTTP 409 with `state: "expired"` before task submission. Recovery permits a new question. Its answer requires a separate owner decision. Unaddressed prompts in reserved conversations return 409. An open legacy question in such a conversation lacks a binding and expires on attempted use. The check is against the last reconciled GitHub observation. A merge executor still needs to revalidate at execution.
+
+Import a stopped PR with a checkpoint, record any size exception, authorize one scoped owner check, then start that check. Record exact-head evidence and finish with an owner verdict. A negative verdict releases the slot and blocks further checks until the owner authorizes another one. A scoped `authorize-repair` grant reserves the slot for one coder and one subsequent owner check. Its ticket, starting SHA and round identify a keyed task on a separate Pine daemon. The coordinator retries admission with the same key until the worker task ID is durable. `GET /delivery/<ticket>` includes the worker binding and task ID. The owner records a verified `repair-result` with that task ID and the resulting SHA before starting the authorized check at the new head. The owner can close a failed attempt with `repair-stopped` after confirming the worker stopped.
+
+For an owner review, `start-check` freezes `reviewHead`. A `head-observed` event updates the current PR head. The `review-accepted` receipt links the reviewer, transport delivery and assignment to the frozen round and SHA. A verdict for that assignment releases the slot. When a positive verdict arrives for an older head, the ticket stays blocked and the updated head needs a separately authorized review.
+
+For live admission set `PINE_DELIVERY_WORKER_URL` to a loopback HTTP origin, `PINE_DELIVERY_WORKER_TOKEN_FILE` to its private control-token path, and `PINE_DELIVERY_WORKER_ID` to a stable name for that worker database. The worker needs the keyed prompt API and a configured `coder` agent. Preserve the worker database, identity and agent across coordinator restarts. This configuration tests coordinator process loss. Worker-host loss requires separate recovery.
+
 ## Daemon, notices, chrome, and manual
 
 | Endpoint | Purpose |
@@ -89,7 +111,7 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /agents/<id>/prompt` | `{ prompt, session?, wait?, attachments?, whenBusy?, mentions?, quotes?, via?, cancelOnDisconnect? }`: submit owner task (`200` result, or `202 { task, steered? }` when `wait: false`) |
+| `POST /agents/<id>/prompt` | `{ prompt, session?, wait?, idempotencyKey?, attachments?, whenBusy?, mentions?, quotes?, via?, cancelOnDisconnect? }`: submit owner task (`200` result, or `202 { task, steered? }` when `wait: false`) |
 | `POST /tasks/<id>/now` | Interrupt active step so running work reads steered message immediately (`{ sent }`) |
 | `POST /tasks/<id>/withdraw` | Withdraw unread steered or pending queued owner message (`{ withdrawn, task?, prompt?, quotes?, body?, steered? }`) |
 | `POST /tasks/<id>/cancel` | Cancel task (`{ cancelled }`) |
@@ -113,6 +135,7 @@ An agent's `question` stays open until you answer or cancel it: your next messag
 
 | Field | Detail |
 |---|---|
+| `idempotencyKey` | Optional string of 1–256 characters. The first prompt for an agent and key creates a task. Later submissions with that key return the same task, including after a restart. For a review, derive the key from the ticket and commit SHA. If the original task was removed, the key remains consumed and a retry returns HTTP 409. |
 | `whenBusy` | `"steer"` injects into running work instead of queueing; response carries `steered` |
 | `mentions` | `@`-referenced file paths (e.g. `"src/a.ts#20-45"`) |
 | `quotes` | Up to 20 `{ text, source?, reply? }` (≤ 10,000 chars each); `source` is `{ task, part: "prompt" \| "answer" }`, `"letter"`, or `"welcome"`. Allows empty `prompt` |
@@ -254,3 +277,9 @@ Owner-only administration routes (`src/owner.ts`) reuse the same validators as m
 | `GET /models/providers` | Providers with `signedIn`, `via` (`oauth\|api_key`), `models` count, `oauth` boolean |
 | `POST /models/login`, `GET /models/login/<id>`, `POST /models/login/<id>`, `POST /models/logout` | Interactive provider sign-in (`{ provider, type?: "api_key" \| "oauth" }` → `{ id }`; poll state; post `{ answer }` or `{ cancel: true }`; up to 4 concurrent sign-ins) and logout `{ provider }` |
 | `GET /mcp/states`, `POST /mcp/login` | Live MCP connection states; run remote MCP OAuth sign-in `{ name, agent? }` (`{ code, out }`) |
+
+For a Cargo dependency handoff, the trusted observer includes `dependencyChange` on the initial checkpoint with `ecosystem: "cargo"`, the dependency, resolved `old` and `next` versions, a `dependencyOnly` assessment of the complete diff and its evidence. It posts the complete `required-checks` snapshot for the head. A scheduler proposes `recommend-human-review` with only the head. Pine reports `ready-for-human` when the steward verdict and checks are green on that head and the active repository grant for `cargo-patch-human-review` covers the change. The grant covers a forward patch with unchanged major and minor and no compatibility edits. A larger change retains its evidence and reports `needs-approval` after positive review. This handoff grants no merge authority.
+
+When the version range alone holds a Cargo handoff, the owner can append `authorize-version-handoff` at the next ledger revision using the ticket, exact head, current grant ID, action `human-review` and a unique decision receipt. Check `readiness.canApproveVersion` before presenting this option. Pine requires a positive review, green required checks and a recommendation on the approved head. The decision is private to this ticket. A head move permanently expires it, including a move back to the approved commit. An exact replay returns the current status without renewing it. Read `readiness.exception` for the approved head, receipt and whether the decision is still active.
+
+Set `ownerDecisionInbox` on the main agent to reserve a conversation for service decisions. `POST /decisions/<key>/question` obtains the question and binding from the service. In the terminal, use `/inbox` and `/answer <id> yes` (or `no`). Answers also use the existing authenticated question endpoint. Pine compares the displayed wording and binding with the current decision, then records the answer and the applicable service receipt in one transaction. A repeated answer returns the prior disposition. An expired question returns 409. Answering a service decision starts zero agent turns.

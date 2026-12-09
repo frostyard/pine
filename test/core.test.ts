@@ -267,6 +267,25 @@ test("event trace queries follow the causal tree in order, combine with filters 
 	db.exec("VACUUM");
 });
 
+test("a keyed prompt enqueues one task per agent and key", async (t) => {
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {}, reviewer: {} } });
+	t.after(() => h.close());
+	const post = async (agent: string, idempotencyKey?: string) => {
+		const res = await fetch(`http://127.0.0.1:${h.pine.http!.port}/agents/${agent}/prompt`, {
+			method: "POST", headers: { authorization: `Bearer ${h.pine.token}`, "content-type": "application/json" },
+			body: JSON.stringify({ prompt: "Review the change", wait: false, idempotencyKey }),
+		});
+		assert.equal(res.status, 202);
+		return (await res.json()).task as number;
+	};
+	const key = "ticket-1/sha-1";
+	const [a, b] = await Promise.all([post("main", key), post("main", key)]);
+	assert.equal(a, b);
+	assert.notEqual(await post("main", "ticket-1/sha-2"), a);
+	assert.notEqual(await post("reviewer", key), a);
+	assert.notEqual(await post("main"), await post("main"));
+});
+
 test("GET /events?trace=<id> returns the causal tree over HTTP and rejects invalid trace ids", async (t) => {
 	const h = await harness({
 		pine: {

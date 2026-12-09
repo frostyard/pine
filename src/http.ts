@@ -36,6 +36,7 @@ import {
 	writeDesignFrame,
 } from "./design-store.ts";
 import { writeZip } from "./zip.ts";
+import { DaemonRequestError } from "./daemon-module.ts";
 import { type LoginRunner, OwnerApi, Refusal, settleModel } from "./owner.ts";
 import type { Router } from "./router.ts";
 import type { SourceHost } from "./sources.ts";
@@ -279,6 +280,11 @@ export class HttpServer {
 			if (!auth.startsWith("Bearer ") || !timingSafeEqual(auth.slice(7), this.token)) throw new HttpError(401, "missing or wrong bearer token");
 
 			if (method === "GET") {
+				if (parts[0] === "delivery" && parts.length === 2) {
+					const status = this.manager.delivery?.status(parts[1]);
+					if (!status) throw new HttpError(404, "unknown delivery ticket");
+					return send(200, status);
+				}
 				const q = url.searchParams;
 				const num = (k: string) => (q.has(k) ? Number(q.get(k)) : undefined);
 				if (url.pathname === "/status") return send(200, { ...this.manager.status(), agents: Object.keys(this.cfg.agents), approvals: this.approvals.pending().length, questions: this.manager.openQuestions().reduce((n, q) => n + q.asked.length, 0), bypassWhenTainted: this.cfg.security.bypassWhenTainted, version: pineVersion() });
@@ -439,7 +445,7 @@ export class HttpServer {
 				if (url.pathname === "/approvals") return send(200, this.approvals.pending());
 				if (url.pathname === "/questions") {
 					const state = q.get("status") ?? "open";
-					if (!["open", "answered", "cancelled", "all"].includes(state)) throw new HttpError(400, 'status is "open" (the default), "answered", "cancelled" or "all"');
+					if (!["open", "answered", "cancelled", "expired", "all"].includes(state)) throw new HttpError(400, 'status is "open" (the default), "answered", "cancelled", "expired" or "all"');
 					return send(200, this.tasks.questions({ state: state === "all" ? undefined : (state as QuestionState), agent: q.get("agent") ?? undefined, session: q.get("session") ?? undefined, limit: num("limit") }));
 				}
 				const found = await this.owner.get(parts, q);
@@ -456,6 +462,12 @@ export class HttpServer {
 				(parts[0] === "home" && parts[1] === "write" && parts.length === 2) ||
 				(parts[0] === "agents" && parts[2] === "design" && (parts[3] === "import-file" || (parts[3] === "frame" && parts[4] === "write")));
 			const body = (await this.json(req, isPrompt || isFile ? 64 * MAX_BODY : MAX_BODY)) as any;
+			if (parts[0] === "decisions" && parts.length === 3 && parts[2] === "question")
+				return send(200, this.manager.requestOwnerDecision(parts[1]));
+			if (parts[0] === "delivery" && parts.length === 3 && parts[2] === "merge-question")
+				return send(200, this.manager.requestMergeQuestion(parts[1], body.agent, body.session));
+			if (parts[0] === "delivery" && parts.length === 3 && parts[2] === "events" && this.manager.delivery)
+				return send(200, this.manager.delivery.append(parts[1], body.revision, body.event));
 			const changed = await this.owner.post(parts, body, () => res.setTimeout(0));
 			if (changed !== undefined) return send(200, changed);
 			if (url.pathname === "/images/fetch") {
@@ -487,8 +499,13 @@ export class HttpServer {
 				if (typeof quotes === "string") throw new HttpError(400, quotes);
 				// A message may be files alone: a picture with nothing to say about it.
 				if (typeof body.prompt !== "string" || (!body.prompt && !quotes?.length && !(Array.isArray(body.attachments) && body.attachments.length))) throw new HttpError(400, "prompt required");
+				const key = body.idempotencyKey;
+				if (key !== undefined && (typeof key !== "string" || !key.length || key.length > 256)) throw new HttpError(400, "idempotencyKey must be a string of 1 to 256 characters");
+				const receipt = key === undefined ? undefined : this.tasks.promptReceipt(parts[1], key);
+				const previous = receipt === undefined ? undefined : this.tasks.get(receipt);
+				if (receipt !== undefined && previous?.agent !== parts[1]) throw new HttpError(409, "the original keyed task is no longer available");
 				// "steer": if the conversation is working, the message goes into that work instead of waiting behind it.
-				const task = this.manager.submit({ agent: parts[1], prompt: body.prompt, session: body.session, trust: "owner", kind: "prompt", priority: 10, attachments: Array.isArray(body.attachments) ? body.attachments : undefined, whenBusy: body.whenBusy === "steer" ? "steer" : undefined, mentions: Array.isArray(body.mentions) ? body.mentions : undefined, quotes: quotes?.length ? quotes : undefined, via: body.via === "app" ? "app" : undefined });
+				const task = previous ?? this.manager.submit({ agent: parts[1], idempotencyKey: key, prompt: body.prompt, session: body.session, trust: "owner", kind: "prompt", priority: 10, attachments: Array.isArray(body.attachments) ? body.attachments : undefined, whenBusy: body.whenBusy === "steer" ? "steer" : undefined, mentions: Array.isArray(body.mentions) ? body.mentions : undefined, quotes: quotes?.length ? quotes : undefined, via: body.via === "app" ? "app" : undefined });
 				if (body.wait === false) return send(202, { task: task.id, steered: task.meta.steered });
 				res.setTimeout(0);
 				res.once("close", () => !res.writableEnded && body.cancelOnDisconnect && this.manager.cancel(task.id));
@@ -990,6 +1007,7 @@ export class HttpServer {
 				if (parts[2] === "answer" && (typeof body.answer !== "string" || !body.answer.trim())) throw new HttpError(400, 'send { "answer": "..." }: your words, or the number of an option');
 				const id = /^\d+$/.test(parts[1]) ? Number(parts[1]) : Number.NaN;
 				const r = Number.isSafeInteger(id) ? this.manager.settleQuestion(id, parts[2] === "answer" ? body.answer : undefined, "api") : undefined;
+				if (r && !r.decided && r.state === "expired") return send(409, {...r, error:"Question expired. The recorded decision is no longer current."});
 				return r ? send(200, r) : send(404, { error: "no such question" });
 			}
 			if (parts[0] === "approvals" && parts.length === 2) {
@@ -1005,6 +1023,7 @@ export class HttpServer {
 			}
 			throw new HttpError(404, "not found");
 		} catch (e) {
+			if (e instanceof DaemonRequestError) return send(e.status, { error: e.message });
 			if (e instanceof Refusal) return send(e.status, { error: e.message, ...e.more });
 			if (e instanceof DownloadError) return send(e.status, { error: e.message });
 			const status = e instanceof HttpError ? e.status : /unknown agent|too many queued|does not accept|invalid topic|invalid state key|busy|is not defined in models.json|mode must be one of|at most 10 files|larger than 20 MB|inbox folder|can attach files|usable server name|MCP server needs|not a valid URL|must use https|reasoning level must be/.test(errText(e)) ? 400 : 500;

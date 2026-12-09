@@ -55,7 +55,17 @@ export interface ImageRef {
 }
 
 /** A question an agent asked its owner (`question`), as pine cleaned it: at most six options, a header of 12 characters. */
+export interface MergeReadiness {
+	ticket: string;
+	pr: string;
+	head: string;
+	observation: string;
+	revision: number;
+}
+
 export interface AskedQuestion {
+	mergeApproval?: MergeReadiness;
+	ownerDecision?: { key: string; version: string };
 	question: string;
 	header?: string;
 	/** Two to six answers to pick from, or none: then the owner answers in words. */

@@ -458,6 +458,8 @@ export interface AgentConfig {
 	publish: string[];
 	/** Topics of events that are nobody's (the owner's own, a webhook's) which a route of this agent's may listen to (`ownListens`). */
 	listen: string[];
+	mergeApprovalSessions?: Record<string, string>;
+	ownerDecisionInbox?: string;
 	state: { read: string[]; write: string[]; inject: string[] };
 	trustWorkspace: boolean;
 	mode: Mode;
@@ -683,6 +685,13 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 	const chosen: Mode | undefined = raw.mode ?? cfg.defaults.mode;
 	const sub = raw.subagents === false ? { enabled: false } : raw.subagents === true || raw.subagents === undefined ? {} : raw.subagents;
 	const state = raw.state ?? {};
+	const mergeApprovalSessions = raw.mergeApprovalSessions ?? {};
+	if (raw.ownerDecisionInbox !== undefined && (typeof raw.ownerDecisionInbox !== "string" ||
+		!/^[A-Za-z0-9-][A-Za-z0-9_-]{0,79}$/.test(raw.ownerDecisionInbox) || Object.hasOwn(mergeApprovalSessions, raw.ownerDecisionInbox)))
+		problems.push(`${where}: ownerDecisionInbox must name a separate owner conversation`);
+	if (typeof mergeApprovalSessions !== "object" || Array.isArray(mergeApprovalSessions) ||
+		Object.entries(mergeApprovalSessions).some(([name, ticket]) => !/^[A-Za-z0-9-][A-Za-z0-9_-]{0,79}$/.test(name) || typeof ticket !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(ticket)))
+		problems.push(`${where}: mergeApprovalSessions must map conversation names to delivery ticket keys`);
 	if (raw.color !== undefined && !isColor(raw.color)) problems.push(`${where}: color must be written #rrggbb, for example #e0805a (got ${JSON.stringify(raw.color)})`);
 	if (raw.initials !== undefined && !isInitials(raw.initials)) problems.push(`${where}: initials are one or two characters, for example "AB" or "7" (got ${JSON.stringify(raw.initials)})`);
 	if (raw.scroll !== undefined && !isScroll(raw.scroll)) problems.push(`${where}: scroll is one of ${SCROLLS.join(", ")} (got ${JSON.stringify(raw.scroll)})`);
@@ -720,6 +729,8 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 			if (wrong) problems.push(`${where}: listen: ${wrong}`);
 			return !wrong;
 		}),
+		mergeApprovalSessions: { __proto__: null, ...mergeApprovalSessions },
+		ownerDecisionInbox: raw.ownerDecisionInbox,
 		state: { read: strings(state.read, ["#"]), write: strings(state.write, [`agent/${id}/#`]), inject: strings(state.inject, []) },
 		trustWorkspace: raw.trustWorkspace === true,
 		// What nobody chose is settled once all agents are known: the main agent is "auto", the others "safe".

@@ -3511,6 +3511,17 @@ export class PineTui {
 					this.say(t, `${c.green("✓")} signed in to ${c.bold(name)}${c.gray(". The server's tools are available from your next message.")}`, false);
 				},
 			},
+			{ name: "inbox", description: "Show open owner questions and their IDs", run: async () => {
+				const rows = await this.client.get<{id:number;question:string}[]>("/questions?status=open");
+				this.say(this.active, rows.map(q => `#${q.id}  ${q.question}`).join("\n") || "No open owner questions.");
+				if (rows.length) this.say(this.active, "/answer <id> <answer>", false);
+			} },
+			{ name: "answer", description: "Answer an owner question by ID", argumentHint:"<id> <answer>", run: async args => {
+				const m = /^(\d+)\s+([\s\S]+)$/.exec(args.trim());
+				if (!m) return this.flash("usage: /answer <id> <answer>");
+				const result = await this.client.post<{decided:boolean;state?:string;answer?:string}>(`/questions/${m[1]}/answer`, {answer:m[2]});
+				this.say(this.active, result.decided ? `Answer recorded for #${m[1]}.` : `Question #${m[1]} already ${result.state}${result.answer ? " (" + result.answer + ")" : ""}.`);
+			} },
 			{ name: "events", description: "Open the live event log", run: () => this.openEvents() },
 			{
 				name: "tasks", description: "Recent tasks of this agent",

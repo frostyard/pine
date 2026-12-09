@@ -34,6 +34,7 @@ export interface Part {
 
 /** Words that say the same thing in pine. Each line is one group; a word of a group finds the others, at half weight. */
 const SYNONYMS: string[][] = [
+	["delivery_status", "delivery", "ticket"],
 	// Another vendor's agent program as the model (docs/references/acp.md): what somebody says who has not read "ACP".
 	["acp", "antigravity", "agy", "opencode", "harness", "harnesses", "vendor"],
 	["lens", "grouping", "perspective"],

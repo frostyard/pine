@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { AskedQuestion, PineEvent, PublishOptions, Task, TaskStatus, Trust } from "./types.ts";
+import type { AskedQuestion, MergeReadiness, PineEvent, PublishOptions, Task, TaskStatus, Trust } from "./types.ts";
 import { errText, promptTopic, topicMatches, type Logger } from "./util.ts";
 
 const SCHEMA = `
@@ -23,6 +23,9 @@ CREATE TABLE IF NOT EXISTS tasks (
 CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status, id);
 CREATE INDEX IF NOT EXISTS tasks_agent_session ON tasks(agent, session, id);
 CREATE INDEX IF NOT EXISTS tasks_parent ON tasks(parent);
+CREATE TABLE IF NOT EXISTS prompt_receipts (
+  agent TEXT NOT NULL, key TEXT NOT NULL, task INTEGER NOT NULL, PRIMARY KEY (agent, key)
+);
 CREATE TABLE IF NOT EXISTS questions (
   id INTEGER PRIMARY KEY AUTOINCREMENT, task INTEGER NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open',
   answer TEXT, by TEXT, message INTEGER, created INTEGER NOT NULL, decided INTEGER, UNIQUE (task, at)
@@ -51,6 +54,8 @@ export function openDb(dataDir: string): DatabaseSync {
 	db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;");
 	const questions = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'questions'").get());
 	db.exec(SCHEMA);
+	if (!db.prepare("SELECT 1 FROM pragma_table_info('state') WHERE name='revision'").get())
+		db.exec("ALTER TABLE state ADD COLUMN revision TEXT");
 	// Questions asked before they had a table of their own: those of each conversation's latest turn, which were open then.
 	if (!questions) db.exec(`INSERT OR IGNORE INTO questions (task, at, created) SELECT t.id, j.key, COALESCE(json_extract(j.value, '$.when'), t.started, t.created) FROM tasks t, json_each(t.meta, '$.asked') j WHERE ${OWNER_WRITES} AND t.id IN (SELECT MAX(id) FROM tasks WHERE (parent IS NULL OR kind = 'thread') AND json_extract(meta, '$.steered') IS NULL GROUP BY agent, session)`);
 	return db;
@@ -307,7 +312,7 @@ export class State {
 		if (!key || /[+#]/.test(key)) throw new Error(`invalid state key: ${JSON.stringify(key)}`);
 		const previous = this.get(key);
 		if (value === undefined || value === null) this.db.prepare("DELETE FROM state WHERE key = ?").run(key);
-		else this.db.prepare("INSERT INTO state (key, value, ts, source) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, ts = excluded.ts, source = excluded.source").run(key, JSON.stringify(value), Date.now(), opts.source ?? "pine");
+		else this.db.prepare("INSERT INTO state (key, value, ts, source, revision) VALUES (?, ?, ?, ?, hex(randomblob(16))) ON CONFLICT(key) DO UPDATE SET value = excluded.value, ts = excluded.ts, source = excluded.source, revision = CASE WHEN state.value IS excluded.value AND state.source = excluded.source THEN coalesce(state.revision, excluded.revision) ELSE excluded.revision END").run(key, JSON.stringify(value), Date.now(), opts.source ?? "pine");
 		if (JSON.stringify(previous) !== JSON.stringify(value ?? undefined)) this.bus.publish(`state/${key}`, { value: value ?? null, previous: previous ?? null }, { source: opts.source ?? "pine", cause: opts.cause, hop: Boolean(opts.cause), trust: opts.trust });
 	}
 
@@ -377,7 +382,7 @@ export class Kv {
 	}
 }
 
-export type QuestionState = "open" | "answered" | "cancelled";
+export type QuestionState = "open" | "answered" | "cancelled" | "expired";
 
 /**
  * A message of the owner's own came into the question's conversation after it was asked: a message
@@ -386,7 +391,7 @@ export type QuestionState = "open" | "answered" | "cancelled";
  * whatever else it says. A turn a schedule or an event started is none, nor one marked by outside
  * content (`meta.tainted`), nor the answer to one other question (`meta.answers`). Derived, not stored: a message taken back with undo answers nothing.
  */
-const ANSWERED_BY_MESSAGE = `EXISTS (SELECT 1 FROM tasks a JOIN tasks m ON m.agent = a.agent AND m.session = a.session AND m.id > a.id WHERE a.id = q.task AND m.parent IS NULL AND json_extract(m.meta, '$.trust') = 'owner' AND json_extract(m.meta, '$.tainted') IS NULL AND json_extract(m.meta, '$.answers') IS NULL AND (m.kind = 'prompt' OR (m.kind = 'event' AND m.reply IS NOT NULL)) AND (json_extract(m.meta, '$.steered') IS NULL OR m.created >= q.created))`;
+const ANSWERED_BY_MESSAGE = `EXISTS (SELECT 1 FROM tasks a JOIN tasks m ON m.agent = a.agent AND m.session = a.session AND m.id > a.id WHERE a.id = q.task AND json_extract(a.meta, '$.asked[' || q.at || '].ownerDecision') IS NULL AND m.parent IS NULL AND json_extract(m.meta, '$.trust') = 'owner' AND json_extract(m.meta, '$.tainted') IS NULL AND json_extract(m.meta, '$.answers') IS NULL AND (m.kind = 'prompt' OR (m.kind = 'event' AND m.reply IS NOT NULL)) AND (json_extract(m.meta, '$.steered') IS NULL OR m.created >= q.created))`;
 
 /** An explicitly-answered question whose answering task was removed (withdrawn or undone); if redo puts that task back, it is answered again. */
 const ANSWER_GONE = "q.state = 'answered' AND q.message IS NOT NULL AND q.message NOT IN (SELECT id FROM tasks)";
@@ -417,7 +422,21 @@ export class TaskStore {
 		this.byStatusStmt = db.prepare("SELECT * FROM tasks WHERE status = ? ORDER BY id ASC");
 	}
 
-	insert(t: Omit<Task, "id">): Task {
+	promptReceipt(agent: string, key: string): number | undefined {
+		const row = this.db.prepare("SELECT task FROM prompt_receipts WHERE agent = ? AND key = ?").get(agent, key);
+		return row ? Number(row.task) : undefined;
+	}
+
+	insert(t: Omit<Task, "id">, idempotencyKey?: string): Task {
+		if (idempotencyKey === undefined) return this.insertRow(t);
+		return tx(this.db, () => {
+			const task = this.insertRow(t);
+			this.db.prepare("INSERT INTO prompt_receipts (agent, key, task) VALUES (?, ?, ?)").run(t.agent, idempotencyKey, task.id);
+			return task;
+		});
+	}
+
+	private insertRow(t: Omit<Task, "id">): Task {
 		const r = this.insertStmt.run(t.agent, t.session, t.kind, t.prompt, t.status, t.priority, t.created, t.event ?? null, t.hops, t.parent ?? null, t.depth, t.reply ? JSON.stringify(t.reply) : null, JSON.stringify(t.meta ?? {}));
 		return { ...t, id: Number(r.lastInsertRowid) };
 	}
@@ -460,16 +479,33 @@ export class TaskStore {
 		return Number(this.db.prepare("INSERT INTO questions (task, at, created) VALUES (?, ?, ?)").run(task, at, created).lastInsertRowid);
 	}
 
+	/** A service-issued question has a completed history entry. No model task enters the queue. */
+	recordMergeQuestion(agent: string, session: string, bound: MergeReadiness): KeptQuestion {
+		return this.recordServiceQuestion(agent, session, {question: `Merge ${bound.pr} at ${bound.head}?`, mergeApproval: bound});
+	}
+
+	recordServiceQuestion(agent: string, session: string, input: Pick<AskedQuestion, "question" | "ownerDecision" | "mergeApproval">): KeptQuestion {
+		return tx(this.db, () => {
+			const when = Date.now();
+			const asked = { ...input, options: [{ label: "Yes" }, { label: "No" }], when };
+			const task = this.insertRow({ agent, session, kind: "notify", prompt: asked.question, status: "done", priority: 0, created: when, finished: when,
+				hops: 0, depth: 0, meta: { asked: [asked], trust: "owner" } });
+			const id = this.addQuestion(task.id, 0, when);
+			return this.questions({ id })[0];
+		});
+	}
+
 	/**
 	 * Questions whose turn is still there, newest first: by id, by their place in a turn, or by state,
 	 * agent and conversation. One still open counts as answered once a message of the owner's own came
 	 * into its conversation after it (`ANSWERED_BY_MESSAGE`): a turn a schedule or an event started does not.
 	 */
-	questions(q: { id?: number; task?: number; at?: number; state?: QuestionState; agent?: string; session?: string; limit?: number } = {}): KeptQuestion[] {
+	questions(q: { id?: number; task?: number; at?: number; state?: QuestionState; agent?: string; session?: string; decisionKey?: string; limit?: number } = {}): KeptQuestion[] {
 		const where: string[] = [];
 		const args: (string | number)[] = [];
 		if (q.id !== undefined) where.push("id = ?"), args.push(q.id);
 		if (q.task !== undefined) where.push("task = ?", "at = ?"), args.push(q.task, q.at ?? 0);
+		if (q.decisionKey !== undefined) where.push("json_extract(meta, '$.asked[' || at || '].ownerDecision.key') = ?"), args.push(q.decisionKey);
 		if (q.state) where.push("now = ?"), args.push(q.state);
 		if (q.agent) where.push("agent = ?"), args.push(q.agent);
 		if (q.session) where.push("session = ?"), args.push(q.session);
@@ -488,6 +524,18 @@ export class TaskStore {
 	/** Settle a question that is open, once, in one statement: false when it was settled already, or a message of the owner's answered it. */
 	settleQuestion(id: number, state: Exclude<QuestionState, "open">, by: string, answer?: string, message?: number): boolean {
 		return Number(this.db.prepare(`UPDATE questions AS q SET state = ?, answer = ?, by = ?, message = ?, decided = ? WHERE q.id = ? AND (q.state = 'open' OR (${ANSWER_GONE})) AND q.task IN (SELECT id FROM tasks) AND NOT ${ANSWERED_BY_MESSAGE}`).run(state, answer ?? null, by, message ?? null, Date.now(), id).changes) === 1;
+	}
+
+	/** The service writes its receipt on this same connection. Failure rolls back both writes. */
+	settleOwnerDecision(id: number, answer: string, by: string, apply: () => boolean) {
+		return tx(this.db, () => {
+			const [question] = this.questions({id});
+			if (!question?.ownerDecision || question.state !== "open") throw new Error("Decision is no longer open");
+			const state = apply() ? "answered" : "expired";
+			if (!this.settleQuestion(id, state, by, state === "answered" ? answer : undefined))
+				throw new Error("Decision changed during settlement");
+			return state;
+		});
 	}
 
 	/** Move an answered question's task link when a steered answer is requeued as a standalone turn. */

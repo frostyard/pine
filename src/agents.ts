@@ -62,6 +62,7 @@ import { clearGhTokenCache, computeStacks, fetchRepoPrs, repoGitHubSlug, resolve
 import { branchFile, onBranchEntries, ownerMessage, redoMessage, sessionFile, standingBefore, textOf, Turns, type TurnView, type UndoHost, undoMessage, type UndoResult, undoTo } from "./undo.ts";
 import { maybeSilent, silent } from "./silent.ts";
 import { ACP_PREFIX, AcpHost, type Conversation as AcpConversation, cannotRun as acpCannotRun } from "./acp.ts";
+import { DaemonRequestError, type DaemonServices } from "./daemon-module.ts";
 import { classify, LOOK_TOOLS, pineOwn, pineOwnRefusal, PLAN_REFUSAL, SETUP_TOOLS } from "./actions.ts";
 import { type Quota, Quotas } from "./quota.ts";
 import { Type } from "typebox";
@@ -441,6 +442,7 @@ const conversationOf = (agentId: string, perm: string) => {
 };
 
 export interface SubmitOptions {
+	idempotencyKey?: string;
 	agent: string;
 	prompt: string;
 	/** Session key. Default "main". "new" runs in a fresh session that is closed afterwards. */
@@ -661,6 +663,9 @@ export interface AgentManagerDeps {
 }
 
 export class AgentManager {
+	daemonServices?: DaemonServices;
+	get delivery() { return this.daemonServices?.delivery; }
+	resolveOwnerDecision(key: string) { return this.daemonServices?.resolveOwnerDecision?.(key); }
 	cfg: PineConfig;
 	bus: Bus;
 	state: State;
@@ -1507,6 +1512,10 @@ export class AgentManager {
 		// at that agent's level ("~safe"; a name of the owner's or a model's never has a "~").
 		// A leading underscore is reserved for one-off sessions ("_t<task id>").
 		const session = ephemeral ? "pending" : `${sessionKey(wanted)}${level ? `~${level}` : ""}${trust === "untrusted" ? "~u" : ""}`;
+		if (agent.ownerDecisionInbox === session) throw new DaemonRequestError(409, "Use /inbox and answer the decision by ID.");
+		const ticket = agent.mergeApprovalSessions?.[session];
+		if (ticket && o.answers === undefined)
+			throw new DaemonRequestError(409, "Use the delivery merge-question endpoint to request approval and answer the question by ID.");
 		const limit = Math.max(this.cfg.limits.maxEventChars, 1000) * (trust === "owner" ? 10 : 1);
 		// What the owner quoted goes first, as markdown quotes. Quotes give way to what was typed: they are cut
 		// to the room it leaves (half the limit at least), never the typed text to make room for them.
@@ -1557,7 +1566,7 @@ export class AgentManager {
 			const sameReply = !o.reply || JSON.stringify(o.reply) === JSON.stringify(live?.current?.task.reply);
 			if (live?.current && live.session.isStreaming && !this.stopping && sameReply) {
 				const into = live.current.task;
-				const steered = this.tasks.insert({ agent: agent.id, session, kind: o.kind ?? "event", prompt, status: "done", priority: o.priority ?? 0, created: Date.now(), event: o.event?.id || undefined, hops: o.event?.hops ?? 0, depth: 0, meta: { trust, images, steered: into.id, label: `steered into #${into.id}`, quotes, body, tainted: o.tainted, answers: o.answers } });
+				const steered = this.tasks.insert({ agent: agent.id, session, kind: o.kind ?? "event", prompt, status: "done", priority: o.priority ?? 0, created: Date.now(), event: o.event?.id || undefined, hops: o.event?.hops ?? 0, depth: 0, meta: { trust, images, steered: into.id, label: `steered into #${into.id}`, quotes, body, tainted: o.tainted, answers: o.answers } }, o.idempotencyKey);
 				this.tasks.update(steered.id, { finished: Date.now(), result: `steered into task #${into.id}` });
 				// What a source that is not the owner's reports marks the conversation that reads it, steered in as
 				// when it starts a turn (execute): before the work reads it, so that what it sends next is asked about.
@@ -1623,7 +1632,7 @@ export class AgentManager {
 				boardTask: ephemeral ? o.boardTask : undefined,
 				boardShown: ephemeral ? o.boardShown : undefined,
 			},
-		});
+		}, o.idempotencyKey);
 		task.meta.root = o.parent?.meta.root ?? o.parent?.id ?? task.id;
 		if (ephemeral) task.session = `_t${task.id}`;
 		this.tasks.update(task.id, { session: task.session, meta: task.meta });
@@ -5667,6 +5676,49 @@ export class AgentManager {
 		return [...turns.values()];
 	}
 
+	requestOwnerDecision(key: string) {
+		const agent = mainAgentId(this.cfg);
+		const session = this.cfg.agents[agent]?.ownerDecisionInbox;
+		const proposal = this.resolveOwnerDecision?.(key);
+		if (!session || !proposal) throw new DaemonRequestError(409, "No current decision or configured owner inbox");
+		const open = this.tasks.questions({agent,session,state:"open",decisionKey:key});
+		for (const q of open) {
+			if (q.ownerDecision?.version === proposal.version && q.question === proposal.question) return q;
+			this.tasks.settleQuestion(q.id, "expired", "service");
+		}
+		const q = this.tasks.recordServiceQuestion(agent, session, {question: proposal.question, ownerDecision:{key,version:proposal.version}});
+		this.bus.publish("question/asked", {...q, outside:false}, {source:"service"});
+		return q;
+	}
+
+	requestMergeQuestion(ticket: string, agent: string, session: string) {
+		if (!agent || !session || this.cfg.agents[agent]?.mergeApprovalSessions?.[session] !== ticket)
+			throw new DaemonRequestError(400, "Choose the configured merge approval conversation for this ticket.");
+		const bound = this.delivery?.mergeReadiness(ticket);
+		if (!bound) throw new DaemonRequestError(409, "This ticket is not ready for merge approval.");
+		const open = this.tasks.questions({ agent, session, state: "open", limit: 1000 });
+		for (const q of open) {
+			if (!this.staleMergeQuestion(q)) return q;
+		}
+		const question = this.tasks.recordMergeQuestion(agent, session, bound);
+		this.bus.publish("question/asked", { ...question, outside: false }, { source: "delivery" });
+		return question;
+	}
+
+	private currentMergeRequest(bound: NonNullable<AskedQuestion["mergeApproval"]>): boolean {
+		const now = this.delivery?.mergeReadiness(bound.ticket);
+		return !!now && now.observation === bound.observation && now.revision === bound.revision && now.pr === bound.pr && now.head === bound.head;
+	}
+
+	private staleMergeQuestion(q: KeptQuestion): boolean {
+		const configured = this.cfg.agents[q.agent]?.mergeApprovalSessions?.[q.session];
+		if (!q.mergeApproval && !configured) return false;
+		if (q.mergeApproval && configured === q.mergeApproval.ticket && this.currentMergeRequest(q.mergeApproval)) return false;
+		if (this.tasks.settleQuestion(q.id, "expired", "delivery"))
+			this.bus.publish("question/expired", { id: q.id, task: q.task, agent: q.agent, session: q.session }, { source: "questions" });
+		return true;
+	}
+
 	/**
 	 * The owner's reply to a question that a source relayed (Telegram's reply to that message): the
 	 * owner's message in the conversation that asked, found by the question's task, whether the
@@ -5679,7 +5731,11 @@ export class AgentManager {
 		const t = Number.isInteger(question.task) ? this.tasks.get(question.task) : undefined;
 		if (!t || !t.meta.asked?.[question.at] || !ownerWrites(t.session) || (o.of !== undefined && t.agent !== o.of)) return false;
 		const [kept] = this.tasks.questions({ task: t.id, at: question.at });
-		if (kept?.state === "cancelled") return false;
+		if (kept?.ownerDecision) return false; // Owner decisions require the authenticated control API.
+		if (kept && (kept.mergeApproval || this.cfg.agents[t.agent]?.mergeApprovalSessions?.[t.session])) {
+			if (this.staleMergeQuestion(kept) || kept.state !== "open" || o.tainted) return false;
+		}
+		if (!kept || kept.state === "cancelled" || kept.state === "expired") return false;
 		return Boolean(this.sendAnswer(t, question.at, text, kept?.id, { ...o, by: o.by ?? "source" }));
 	}
 
@@ -5693,11 +5749,30 @@ export class AgentManager {
 		const [kept] = this.tasks.questions({ id });
 		const t = kept && this.tasks.get(kept.task);
 		if (!kept || !t) return undefined;
+		if (answer !== undefined && (kept.state === "expired" || (kept.state === "open" && this.staleMergeQuestion(kept))))
+			return { decided: false, already: true, state: "expired", by: "delivery" };
 		if (kept.state !== "open") return { decided: false, already: true, state: kept.state, ...(kept.answer !== undefined ? { answer: kept.answer } : {}), ...(kept.by ? { by: kept.by } : {}) };
 		if (answer === undefined) {
 			if (!this.tasks.settleQuestion(id, "cancelled", by)) return this.settleQuestion(id, undefined, by);
 			this.bus.publish("question/cancelled", { id, agent: t.agent, session: t.session, task: t.id, at: kept.at, by }, { source: "questions" });
 			return { decided: true };
+		}
+		if (kept.ownerDecision) {
+			const choice = answer.trim().toLowerCase();
+			if (!["yes","no","1","2"].includes(choice)) throw new DaemonRequestError(400, "Choose Yes or No.");
+			const yes = choice === "yes" || choice === "1";
+			const label = yes ? "Yes" : "No";
+			const bound = kept.ownerDecision;
+			const state = this.tasks.settleOwnerDecision(id, label, by, () => {
+				const current = this.resolveOwnerDecision?.(bound.key);
+				if (!current || current.version !== bound.version || current.question !== kept.question ||
+					t.agent !== mainAgentId(this.cfg) || t.session !== this.cfg.agents[t.agent]?.ownerDecisionInbox) return false;
+				if (yes) current.approve(`pine/owner-question/${id}`);
+				return true;
+			});
+			this.bus.publish("question/" + state, {id,agent:t.agent,session:t.session,task:t.id,at:kept.at,by,
+				...(state === "answered" ? {text:label} : {})}, {source:"questions"});
+			return state === "answered" ? {decided:true} : {decided:false,already:true,state,by};
 		}
 		const sent = this.sendAnswer(t, kept.at, answer, id, { by });
 		if (!sent) throw new Error('send { "answer": "..." }: the words or the number of an option');

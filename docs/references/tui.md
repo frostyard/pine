@@ -120,6 +120,7 @@ Type `/` to open autocomplete; keep typing to filter.
 | `/unsubscribe [local\|agent\|global] <source>` | Remove a subscription |
 | `/tasks`, `/task <id>` | Recent tasks for this agent, or open task `<id>` in a live read-only tab |
 | `/events` | Open the live event log tab |
+| `/inbox`, `/answer <id> <answer>` | List open owner questions and answer the one you saw by ID. |
 | `/approve [id] [always]`, `/deny [id]` | Answer a waiting approval (`always` remembers for this conversation) |
 | `/state [pattern]` | Read shared state matching `<pattern>` (default `#`) |
 | `/emit <topic> [json]` | Publish an owner event |

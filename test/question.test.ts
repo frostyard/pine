@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { askedAs } from "../src/tools.ts";
@@ -412,4 +413,86 @@ test("approvals: a request says as values what its reason warns of, so that a li
 	assert.equal(asked.at(-1).tool, "add_skill");
 	assert.equal(asked.at(-1).tainted, true);
 	await h.close();
+});
+
+test("a merge question expires across restart and recovery, before an answer can dispatch", async (t) => {
+	const session = "merge-inbox", ticket = "pilot";
+	const h = await harness({ daemonModule: fileURLToPath(new URL("./support/daemon-module.ts",import.meta.url)), pine: { http: { port: 0 } }, agents: { main: { agent: { mergeApprovalSessions: { [session]: ticket } } } } });
+	t.after(() => h.close());
+	const sha = "a".repeat(40), pr = "https://github.com/org/app/pull/7";
+	const green = { ticket, url: pr, head: sha, reviewedHead: sha, reviewPhase: "owner-ready", labeled: true, humanReviewList: [pr], checks: [{ context: "build", state: "success", receipt: 1 }] };
+	const observe = (value: unknown) => api(h)("POST", "/state", { key: "label/current", value });
+	const ask = () => api(h)("POST", "/delivery/pilot/merge-question", { agent: "main", session });
+	const answer = (id: number) => api(h)("POST", `/questions/${id}/answer`, { answer: "yes" });
+	await observe(green);
+	const q = (await ask()).body;
+	assert.equal(q.mergeApproval.head, sha);
+	await observe(green);
+	assert.equal((await ask()).body.id, q.id, "identical observations and repeated issuance keep the same question");
+	await observe({ ...green, checks: [{ context: "vet", state: "missing" }] });
+	assert.equal((await ask()).status, 409);
+	await observe(green); // No answer while held. Restoring identical evidence must not resurrect Q.
+	await h.restart();
+	assert.equal((await answer(q.id)).body.state, "expired");
+	assert.equal((await answer(q.id)).status, 409);
+	assert.equal(h.pine.agents.answerQuestion({ task: q.task, at: q.at }, "yes", { via: "chat", reply: { topic: "out/test" } }), false);
+	assert.equal((await api(h)("POST", "/agents/main/prompt", { session, prompt: "yes" })).status, 409);
+	assert.deepEqual(h.pine.tasks.list({}).map(t => t.id), [q.task]);
+	assert.equal(h.mock.state.requests.length, 0);
+	const fresh = (await ask()).body;
+	assert.notEqual(fresh.id, q.id);
+	assert.notEqual(fresh.mergeApproval.observation, q.mergeApproval.observation);
+	assert.equal(fresh.state, "open");
+	const ok = await answer(fresh.id);
+	assert.equal(ok.body.decided, true, "a fresh explicit answer still works");
+	await h.pine.agents.wait(ok.body.task);
+	assert.equal((await answer(fresh.id)).body.already, true);
+	assert.equal(h.pine.agents.answerQuestion({ task: fresh.task, at: fresh.at }, "yes", { via: "chat", reply: { topic: "out/test" } }), false);
+});
+
+test("a service decision settles by ID, rolls back a failed handler and expires a changed binding before dispatch", async t => {
+	const session = "decisions";
+	const h = await harness({pine:{http:{port:0}},agents:{main:{agent:{ownerDecisionInbox:session}}}});
+	t.after(() => h.close());
+	const callApi = api(h);
+	let version = "first", applied = 0, fail = true;
+	h.pine.agents.resolveOwnerDecision = key => ({
+		version, question:"Allow the current handoff for "+key+"?",
+		approve: receipt => {
+			h.pine.state.set("fixture/decision-receipt", receipt);
+			if (fail) throw new Error("fixture failure after receipt write");
+			applied++;
+		},
+	});
+	const ask = async (key: string) => (await callApi("POST","/decisions/"+key+"/question")).body;
+	const answer = (id: number, text: string) => callApi("POST",`/questions/${id}/answer`,{answer:text});
+	const q = await ask("a");
+	assert.equal((await ask("a")).id,q.id);
+	assert.equal((await callApi("POST","/agents/main/prompt",{session,prompt:"yes"})).status,409);
+	assert.equal((await answer(q.id,"maybe")).status,400);
+	assert.equal((await answer(q.id,"yes")).status,500);
+	assert.equal(h.pine.tasks.questions({id:q.id})[0].state,"open");
+	assert.equal(h.pine.state.get("fixture/decision-receipt"),undefined);
+	fail=false;
+	const answers = await Promise.all([answer(q.id,"yes"),answer(q.id,"1")]);
+	assert.equal(answers.filter(v => v.body.decided).length,1);
+	assert.equal(applied,1);
+	assert.equal(h.pine.state.get("fixture/decision-receipt"),"pine/owner-question/"+q.id);
+	const decline=await ask("b");
+	assert.equal((await answer(decline.id,"no")).body.decided,true);
+	const stale=await ask("c");
+	version="second";
+	assert.equal((await answer(stale.id,"yes")).body.state,"expired");
+	assert.equal((await answer(stale.id,"yes")).status,409);
+	assert.equal(applied,1);
+	assert.deepEqual(h.pine.tasks.list({}).map(t=>t.kind),["notify","notify","notify"]);
+	assert.equal(h.mock.state.requests.length,0);
+});
+
+test("the owner inbox starts without a provider and reads no delivery ledger", async t => {
+	const h = await harness({pine:{http:{port:0}},agents:{main:{agent:{ownerDecisionInbox:"inbox"}}}});
+	t.after(() => h.close());
+	assert.equal(h.pine.agents.delivery, undefined);
+	assert.equal((await api(h)("POST","/decisions/example/question",{})).status,409);
+	assert.deepEqual(h.pine.tasks.questions({}),[]);
 });

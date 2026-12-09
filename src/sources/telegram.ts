@@ -496,7 +496,10 @@ export default async function telegram(source: SourceApi): Promise<void> {
 		// A reply to the very message that asked is the answer, in the conversation that asked. Nothing
 		// else is: an ordinary message, or a reply to anything else, goes where the owner's messages go.
 		const question = text ? questionOf(Number(m.reply_to_message?.message_id)) : undefined;
-		if (question && source.answerQuestion(question, text, { chatId })) return settle(question);
+		if (question) {
+			if (source.answerQuestion(question, text, { chatId })) return settle(question);
+			return void send(chatId, "That question can no longer take this answer.").catch(() => {});
+		}
 		source.emit("message", { text: text || "(a picture)", name, username: m.from?.username, chatId, messageId: m.message_id, images: images.length ? images : undefined }, { reply: { chatId } });
 	};
 

@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -697,8 +698,8 @@ test("slots: one that pine filled for an agent is what a new conversation of tha
 });
 
 test("a sub-agent is declared what its conversation is declared, and what is not its to do is refused", async () => {
-	const h = await harness({ pine: { main: "main" }, agents: { main: { agent: { mcp: { feed } } }, helper: {} } });
-	h.mock.state.scripts.sub = [{ tools: [call("subagent", { tasks: ["deeper"] }), call("delegate", { agent: "helper", task: "x" }), call("pine_schedules", { action: "add_schedule", name: "tea", task: "tea", every: "1h" }), call("feed", { action: "echo", text: "still mine" })] }, { text: "sub done" }];
+	const h = await harness({ daemonModule: fileURLToPath(new URL("./support/daemon-module.ts",import.meta.url)), pine: { main: "main" }, agents: { main: { agent: { mcp: { feed } } }, helper: {} } });
+	h.mock.state.scripts.sub = [{ tools: [call("subagent", { tasks: ["deeper"] }), call("delegate", { agent: "helper", task: "x" }), call("pine_schedules", { action: "add_schedule", name: "tea", task: "tea", every: "1h" }), call("delivery_status", { ticket: "ticket" }), call("feed", { action: "echo", text: "still mine" })] }, { text: "sub done" }];
 	await h.pine.agents.run({ agent: "main", prompt: "warm", ...owner });
 	const parent = h.mock.state.requests.at(-1);
 	const r = await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("subagent", { tasks: ["@@REF:sub@@"] })] }, { text: "done" }]), ...owner });
@@ -711,8 +712,8 @@ test("a sub-agent is declared what its conversation is declared, and what is not
 	assert.match(rawTextOf(subs[0].wire.messages.at(-1).content), /sub-agent/i);
 	// What is declared but not its to do is refused, and does nothing; its own tools work.
 	const said = h.toolResults(h.mock.state.requests.filter((q: any) => q.wire.messages.some((m: any) => m.role === "tool" && /sub-agent/i.test(rawTextOf(m.content)))).at(-1));
-	assert.equal(said.slice(0, 3).filter((x: string) => /sub-agent/i.test(x)).length, 3, said.join(" | "));
-	assert.match(said[3], /still mine/);
+	assert.equal(said.slice(0, 4).filter((x: string) => /sub-agent/i.test(x)).length, 4, said.join(" | "));
+	assert.match(said[4], /still mine/);
 	assert.equal(h.pine.schedules.list().length, 0);
 	await h.close();
 });

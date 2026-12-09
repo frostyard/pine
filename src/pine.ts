@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Agent, Pool, setGlobalDispatcher } from "undici";
 import { AgentManager, NO_MODEL } from "./agents.ts";
+import { loadDaemonModule } from "./daemon-module.ts";
 import { Boards } from "./boards.ts";
 import { loadConfig, PINE_ROOT, type PineConfig, sharedFiles } from "./config.ts";
 import { modelOrigins } from "./models.ts";
@@ -62,7 +63,7 @@ function controlToken(cfg: PineConfig): string {
 	return token;
 }
 
-export async function startPine(opts: { home?: string; config?: PineConfig; log?: Logger; http?: boolean; logFile?: string } = {}): Promise<Pine> {
+export async function startPine(opts: { home?: string; config?: PineConfig; log?: Logger; http?: boolean; logFile?: string; daemonModule?: string } = {}): Promise<Pine> {
 	const cfg = opts.config ?? loadConfig(opts.home);
 	// On a Mac: where git and the like are is looked up once, outside the sandbox, so that no sandboxed call has to (`findTools`). Not waited for.
 	void findTools();
@@ -132,6 +133,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	};
 	const approvals = new Approvals(bus, log.child("approvals"), cfg.security.approvalTimeoutMs);
 	const agents = new AgentManager({ cfg, bus, state, kv, tasks, boards, approvals, log: log.child("agents") });
+	agents.daemonServices = await loadDaemonModule(opts.daemonModule ?? process.env.PINE_DAEMON_MODULE, db, log);
 
 	const complete = async (o: CompleteOptions): Promise<string> => {
 		const ref = o.model ?? cfg.defaults.model ?? Object.values(cfg.agents)[0].model;
@@ -225,6 +227,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			if (stopped) return;
 			stopped = true;
 			clearInterval(pruner);
+			await agents.daemonServices?.stop?.();
 			timers.stop();
 			await sources.stop();
 			router.stop();

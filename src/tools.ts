@@ -3373,6 +3373,19 @@ ${found.description}`, `this takes away something ${found.scope === "global" ? "
 		}
 	}
 
+	if (manager.delivery && isMain && live.trust === "owner" && !behalf) tools.push(
+		defineTool({
+			name: "delivery_status",
+			label: "Read delivery ticket",
+			description: "Read the recorded objective, approvals, evidence, owner verdict and slot for a delivery ticket by key.",
+			parameters: Type.Object({ ticket: Type.String() }),
+			execute: async (_id, p) => {
+				if (profile.leaf) throw new Error(NOT_A_SUBAGENTS);
+				return ok(JSON.stringify(manager.delivery?.status(p.ticket) ?? { error: "unknown delivery ticket" }));
+			},
+		}),
+	);
+
 	// pine's own manual, searched instead of carried in every prompt. Not in a run that outside
 	// content started: such a run gets only what its profile registers, and has no setup to look up.
 	if (live.trust === "owner") tools.push(
