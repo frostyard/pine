@@ -410,6 +410,7 @@ export function classify(tool: string, input: any, ctx: ActionContext): Action {
 	}
 	// What another agent hands back can carry its files into this conversation, and one that read
 	// outside content could send them on: after outside content every delegation is put to the owner.
+	if (tool === "delivery_handoff") return { cls: "send", note: "registers work for independent review" };
 	if (tool === "delegate") return { cls: "send", note: "hands a task to another agent, whose answer can bring that agent's files back" };
 	// Messaging another conversation wakes that conversation (with its own tools, folder and history)
 	// and brings its answer back: after outside content it is put to the owner like delegate.

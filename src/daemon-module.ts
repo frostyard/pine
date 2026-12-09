@@ -22,6 +22,8 @@ export interface DaemonServices {
 	// Compatibility with the fork's existing authenticated delivery routes and tool.
 	delivery?: {
 		status(ticket: string): unknown;
+		// Only the host supplies the currently executing task, never the tool input.
+		handoff?(caller: { agent: string; task: number }, input: { ticket: string; pr: string; head: string }): unknown;
 		append(ticket: string, revision: number, event: unknown): unknown;
 		mergeReadiness(ticket: string): MergeReadiness | undefined;
 	};

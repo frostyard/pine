@@ -1179,3 +1179,13 @@ test("model stream watchdog aborts SSE keepalive-only stalls before and after fi
 	assert.equal(r3.status, "done", r3.error ?? "expected done");
 	assert.equal(r3.text, "HEALTHY-DONE");
 });
+
+test("synchronous delegation binds a delivery handoff to the executing child", async (t) => {
+	const h = await harness({ daemonModule: path.join(import.meta.dirname, "support/daemon-module.ts"), agents: { main: {}, coder: {} } });
+	t.after(() => h.close());
+	h.mock.state.scripts.handoff = [{ tools: [{ name: "delivery_handoff", args: { ticket: "test", pr: "https://github.com/example/repo/pull/1", head: "a".repeat(40) } }] }];
+	const r = await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [{ name: "delegate", args: { agent: "coder", task: "@@REF:handoff@@", wait: true } }] }]), ...owner });
+	const [child] = h.pine.tasks.list({ agent: "coder" });
+	assert.ok(child);
+	assert.ok(r.text.includes(JSON.stringify({ agent: "coder", task: child.id })), r.text);
+});

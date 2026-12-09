@@ -379,3 +379,9 @@ CLI monitoring: `pine status`, `pine tasks --agent <id>`, `pine task <id>`, `pin
 | `add_skill` refused | Name already exists in another scope or skill folder; pick a new name. |
 | Skill missing or "skills could not be loaded" | Invalid YAML header or missing `description` in `SKILL.md`; check `pine skills`. |
 | New conversations start slowly | Check prompt cache stability and `limits.warmSlots` / `limits.slotPages` above. |
+
+## Delivery module
+
+| Tool | Use |
+| --- | --- |
+| `delivery_handoff` | Register a pull request during an approved coder task with `ticket`, `pr` and `head` (the full commit SHA). The installed delivery module receives the current task identity from Pine. |

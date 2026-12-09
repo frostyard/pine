@@ -32,6 +32,7 @@ test("manual: search finds stable landmark chapters, supports reading, paginatio
 	const top = (q: string, n = 6) => manual.search(q, n).hits.map((h) => h.id);
 	const landmarks: Array<[string, RegExp]> = [
 		["blocked delivery ticket", /^api#delivery/],
+		["register pull request", /^agents#delivery-module/],
 		["telegram pairing code", /^source-types#telegram$/],
 		["bashTimeoutSec", /^configuration#/],
 		["sandbox safe manual auto bypass", /^security($|#)/],
