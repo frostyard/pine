@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Agent, Pool, setGlobalDispatcher } from "undici";
-import { AgentManager, NO_MODEL } from "./agents.ts";
+import { AgentManager, NO_MODEL, ownerWrites } from "./agents.ts";
 import { loadDaemonModule } from "./daemon-module.ts";
 import { Boards } from "./boards.ts";
 import { loadConfig, PINE_ROOT, type PineConfig, sharedFiles } from "./config.ts";
@@ -133,11 +133,6 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	};
 	const approvals = new Approvals(bus, log.child("approvals"), cfg.security.approvalTimeoutMs);
 	const agents = new AgentManager({ cfg, bus, state, kv, tasks, boards, approvals, log: log.child("agents") });
-	agents.daemonServices = await loadDaemonModule(opts.daemonModule ?? process.env.PINE_DAEMON_MODULE, db, log, (id, change) => {
-		const item = boards.item(id);
-		const board = item && boards.get(item.board);
-		if (board && item) boards.onChange?.(board, change, item);
-	});
 
 	const complete = async (o: CompleteOptions): Promise<string> => {
 		const ref = o.model ?? cfg.defaults.model ?? Object.values(cfg.agents)[0].model;
@@ -154,6 +149,36 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			slot.release();
 		}
 	};
+
+	function reportOrigin(id: number) {
+		const t = tasks.get(id);
+		if (!t || !cfg.agents[t.agent] || t.parent !== undefined || !ownerWrites(t.session) || t.meta.trust !== "owner")
+			throw new Error("The original owner conversation is unavailable");
+		return t;
+	}
+	agents.daemonServices = await loadDaemonModule(opts.daemonModule ?? process.env.PINE_DAEMON_MODULE, db, log, (id, change) => {
+		const item = boards.item(id);
+		const board = item && boards.get(item.board);
+		if (board && item) boards.onChange?.(board, change, item);
+	}, moduleId => ({
+		async compose(origin, instructions, evidence, signal) {
+			const t = reportOrigin(origin);
+			const model = agents.sessionModel(t.agent,t.session) ?? cfg.agents[t.agent].model ?? cfg.defaults.model;
+			return complete({model,system:instructions,prompt:evidence,signal});
+		},
+		post(origin,key,title,text) {
+			const t = reportOrigin(origin);
+			if (!key || !title.trim() || !text.trim()) throw new Error("Incomplete service report");
+			const saved = tasks.recordServiceReport(moduleId,key,t,title,redactor.text(text));
+			if (saved.created) {
+				const ids = {task:saved.id,root:saved.id,agent:t.agent,session:t.session,kind:"notify",depth:0};
+				const options = {source:"service",trust:"untrusted" as const};
+				bus.publish(`agent/${t.agent}/started`,{...ids,label:title,prompt:title},options);
+				bus.publish(`agent/${t.agent}/done`,{...ids,status:"done",text:redactor.text(text)},options);
+			}
+			return saved.id;
+		},
+	}));
 
 	await agents.init();
 	// eslint-disable-next-line prefer-const

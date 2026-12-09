@@ -26,6 +26,9 @@ CREATE INDEX IF NOT EXISTS tasks_parent ON tasks(parent);
 CREATE TABLE IF NOT EXISTS prompt_receipts (
   agent TEXT NOT NULL, key TEXT NOT NULL, task INTEGER NOT NULL, PRIMARY KEY (agent, key)
 );
+CREATE TABLE IF NOT EXISTS service_report_receipts (
+  module TEXT NOT NULL, key TEXT NOT NULL, origin INTEGER NOT NULL, task INTEGER NOT NULL, PRIMARY KEY(module,key)
+);
 CREATE TABLE IF NOT EXISTS questions (
   id INTEGER PRIMARY KEY AUTOINCREMENT, task INTEGER NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open',
   answer TEXT, by TEXT, message INTEGER, created INTEGER NOT NULL, decided INTEGER, UNIQUE (task, at)
@@ -444,6 +447,23 @@ export class TaskStore {
 			this.update(task.id, {result, finished: now});
 			if (key !== undefined) this.db.prepare("INSERT INTO prompt_receipts (agent,key,task) VALUES (?,?,?)").run(agent,key,task.id);
 			return {...task, result, finished: now};
+		});
+	}
+
+	/** Commit the visible answer and its module-scoped receipt together. A replay cannot resurrect an undone turn. */
+	recordServiceReport(module: string, key: string, origin: Task, title: string, text: string) {
+		return tx(this.db, () => {
+			const prior = this.db.prepare("SELECT origin,task FROM service_report_receipts WHERE module=? AND key=?").get(module,key);
+			if (prior) {
+				if (prior.origin !== origin.id) throw new Error("Report key belongs to a different origin");
+				return {id:Number(prior.task),created:false};
+			}
+			const now = Date.now();
+			const task = this.insertRow({agent:origin.agent, session:origin.session, kind:"notify", prompt:title, status:"done",
+				priority:0, created:now, hops:0, depth:0, meta:{label:title,trust:"untrusted",tainted:"service report"}});
+			this.update(task.id,{result:text,finished:now});
+			this.db.prepare("INSERT INTO service_report_receipts VALUES(?,?,?,?)").run(module,key,origin.id,task.id);
+			return {id:task.id,created:true};
 		});
 	}
 

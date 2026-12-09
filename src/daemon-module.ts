@@ -25,6 +25,10 @@ export interface OwnerChat {
 	text: string;
 }
 export type NotifyBoardItem = (item: number, change: "taken" | "settled") => void;
+export interface ChatReports {
+	compose(origin: number, instructions: string, evidence: string, signal: AbortSignal): Promise<string>;
+	post(origin: number, key: string, title: string, text: string): number;
+}
 export interface DaemonServices {
 	/** Does this module still hold a board item on a worker outside this daemon? */
 	holdsBoardItem?(item: number): boolean;
@@ -44,16 +48,16 @@ export interface DaemonServices {
 export interface DaemonModule {
 	apiVersion: 1;
 	id: string;
-	start(context: {db: DatabaseSync; log: Logger; RequestError: typeof DaemonRequestError; notifyBoardItem: NotifyBoardItem}): DaemonServices;
+	start(context: {db: DatabaseSync; log: Logger; RequestError: typeof DaemonRequestError; notifyBoardItem: NotifyBoardItem; chatReports: ChatReports}): DaemonServices;
 }
 
-export async function loadDaemonModule(entry: string | undefined, db: DatabaseSync, log: Logger, notifyBoardItem: NotifyBoardItem): Promise<DaemonServices | undefined> {
+export async function loadDaemonModule(entry: string | undefined, db: DatabaseSync, log: Logger, notifyBoardItem: NotifyBoardItem, reportsFor: (moduleId: string) => ChatReports): Promise<DaemonServices | undefined> {
 	if (entry === undefined) return;
 	if (!path.isAbsolute(entry)) throw new Error("PINE_DAEMON_MODULE requires an absolute installed entry path");
 	const mod: DaemonModule = (await import(pathToFileURL(entry).href)).default;
 	if (mod?.apiVersion !== 1 || typeof mod.id !== "string" || !/^[a-z][a-z0-9.-]{0,79}$/.test(mod.id) || typeof mod.start !== "function")
 		throw new Error("Invalid daemon module: expected a v1 module with an id and start function");
-	const service = mod.start({db,log:log.child(mod.id),RequestError:DaemonRequestError,notifyBoardItem});
+	const service = mod.start({db,log:log.child(mod.id),RequestError:DaemonRequestError,notifyBoardItem,chatReports:reportsFor(mod.id)});
 	if (!service || typeof service !== "object" || "then" in service) throw new Error("A v1 daemon module must synchronously return its services");
 	log.info(`loaded daemon module ${mod.id} (API v1)`);
 	return {
