@@ -436,6 +436,17 @@ export class TaskStore {
 		});
 	}
 
+	recordOwnerChat(agent: string, session: string, prompt: string, key: string | undefined, apply: (id: number) => string): Task {
+		return tx(this.db, () => {
+			const now = Date.now();
+			const task = this.insertRow({ agent, session, kind: "prompt", prompt, status: "done", priority: 10, created: now, hops: 0, depth: 0, meta: { trust: "owner" } });
+			const result = apply(task.id);
+			this.update(task.id, {result, finished: now});
+			if (key !== undefined) this.db.prepare("INSERT INTO prompt_receipts (agent,key,task) VALUES (?,?,?)").run(agent,key,task.id);
+			return {...task, result, finished: now};
+		});
+	}
+
 	private insertRow(t: Omit<Task, "id">): Task {
 		const r = this.insertStmt.run(t.agent, t.session, t.kind, t.prompt, t.status, t.priority, t.created, t.event ?? null, t.hops, t.parent ?? null, t.depth, t.reply ? JSON.stringify(t.reply) : null, JSON.stringify(t.meta ?? {}));
 		return { ...t, id: Number(r.lastInsertRowid) };

@@ -251,7 +251,7 @@ export class Boards {
 		return Number((this.db.prepare("SELECT MAX(id) AS n FROM board_items WHERE board = ?").get(board) as any)?.n ?? 0);
 	}
 
-	post(board: Board, o: { kind: "task" | "note"; text: string; data?: unknown; by: string; trust: "owner" | "untrusted"; tainted?: string; after?: number[]; about?: number; cause?: unknown; long?: boolean }): BoardItem {
+	post(board: Board, o: { kind: "task" | "note"; text: string; data?: unknown; by: string; trust: "owner" | "untrusted"; tainted?: string; after?: number[]; about?: number; cause?: unknown; long?: boolean; deferEvent?: boolean }): BoardItem {
 		const text = String(o.text ?? "").trim();
 		if (!text) throw new Error(o.kind === "task" ? "a task needs a text: what is to be done, self-contained" : "a note needs a text");
 		if ((this.db.prepare("SELECT COUNT(*) AS n FROM board_items WHERE board = ?").get(board.id) as any).n >= MAX_ITEMS) throw new Error(`this board holds ${MAX_ITEMS} posts, which is all it takes. Remove what is finished (board_remove with an id, or the whole board), or use a new board`);
@@ -276,7 +276,7 @@ export class Boards {
 			.prepare("INSERT INTO board_items (board, kind, text, data, state, by, trust, tainted, after, about, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
 			.run(board.id, o.kind, cut(text, o.kind === "task" ? (o.long ? LONG_TASK_CHARS : TASK_CHARS) : o.long ? JOB_NOTE_CHARS : NOTE_CHARS), data, o.kind === "task" ? "open" : "", o.by, o.trust, o.tainted ?? null, after.length ? JSON.stringify(after) : null, o.about ?? null, now, now);
 		const item = this.item(Number(r.lastInsertRowid))!;
-		this.onChange?.(board, "posted", item, o.cause);
+		if (!o.deferEvent) this.onChange?.(board, "posted", item, o.cause);
 		return item;
 	}
 

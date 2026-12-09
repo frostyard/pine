@@ -496,3 +496,30 @@ test("the owner inbox starts without a provider and reads no delivery ledger", a
 	assert.equal((await api(h)("POST","/decisions/example/question",{})).status,409);
 	assert.deepEqual(h.pine.tasks.questions({}),[]);
 });
+
+test("authenticated owner chat actions commit the visible reply and board posts together", async t => {
+	const h = await harness({pine:{http:{port:0}}, agents:{main:{},other:{}}});
+	t.after(() => h.close());
+	let fail = true;
+	const records: number[] = [];
+	h.pine.agents.daemonServices = {ownerChat: m => m.text !== "fixture choice" ? undefined : (id,enqueue) => {
+		records.push(id);
+		const item = enqueue("selected scope");
+		if (fail) throw new Error("fixture failure after board write");
+		return "Queued item "+item;
+	}};
+	const post = (extras = {}) => api(h)("POST","/agents/main/prompt",{session:"main",prompt:"fixture choice",idempotencyKey:"receipt", ...extras});
+	assert.equal((await post()).status,500);
+	assert.equal(h.pine.tasks.list({}).length,0);
+	assert.equal(h.pine.agents.boardsFor("main","main").length,0);
+	fail=false;
+	const ok=await post();
+	assert.equal(ok.status,200);
+	assert.match(ok.body.text,/Queued item/);
+	assert.equal((await post()).body.id,ok.body.id);
+	assert.equal(records.length,2);
+	assert.equal(h.pine.agents.ownerChat("other","main","fixture choice"),undefined);
+	assert.equal(h.pine.agents.ownerChat("main","~u","fixture choice"),undefined);
+	assert.equal(h.mock.state.requests.length,0);
+	assert.equal(h.pine.tasks.get(ok.body.id)?.result,ok.body.text);
+});

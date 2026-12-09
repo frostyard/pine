@@ -17,7 +17,15 @@ export interface OwnerDecision {
 	approve(receipt: string): void;
 }
 
+/** Only a plain, authenticated owner chat can invoke this hook. The returned action
+ * shares the transaction that records the original message and its visible answer. */
+export interface OwnerChat {
+	agent: string;
+	session: string;
+	text: string;
+}
 export interface DaemonServices {
+	ownerChat?(message: OwnerChat): ((task: number, enqueue: (text: string) => number) => string) | undefined;
 	resolveOwnerDecision?(key: string): OwnerDecision | undefined;
 	// Compatibility with the fork's existing authenticated delivery routes and tool.
 	delivery?: {
@@ -47,6 +55,7 @@ export async function loadDaemonModule(entry: string | undefined, db: DatabaseSy
 	log.info(`loaded daemon module ${mod.id} (API v1)`);
 	return {
 		delivery: service.delivery,
+		ownerChat: service.ownerChat?.bind(service),
 		stop: () => service.stop?.(),
 		resolveOwnerDecision(key) {
 			const proposal = service.resolveOwnerDecision?.(key);

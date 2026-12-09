@@ -5676,6 +5676,25 @@ export class AgentManager {
 		return [...turns.values()];
 	}
 
+	/** Authenticated HTTP ingress only. Internal prompts, schedules and delegation use submit. */
+	ownerChat(agent: string, session: string, text: string, key?: string): Task | undefined {
+		const cfg = this.cfg.agents[agent];
+		if (agent !== mainAgentId(this.cfg) || !cfg || session === "new" || session !== sessionKey(session) ||
+			!ownerWrites(session) || cfg.ownerDecisionInbox === session || cfg.mergeApprovalSessions?.[session]) return;
+		const action = this.daemonServices?.ownerChat?.({agent,session,text});
+		if (!action) return;
+		const posted: Array<{board: Board; item: BoardItem}> = [];
+		const task = this.tasks.recordOwnerChat(agent,session,text,key,id => action(id, body => {
+			const board = this.boards.ensure("local", agent, "main", "");
+			const item = this.boards.post(board, {kind:"task", text:body, by:"owner", trust:"owner", long:true, deferEvent:true});
+			posted.push({board,item});
+			return item.id;
+		}));
+		for (const {board,item} of posted) this.boardChanged(board,"posted",item);
+		this.bus.publish(`agent/${agent}/done`, {agent,session,task:task.id,root:task.id,kind:task.kind,depth:0,status:"done",text:task.result}, {source:"service"});
+		return task;
+	}
+
 	requestOwnerDecision(key: string) {
 		const agent = mainAgentId(this.cfg);
 		const session = this.cfg.agents[agent]?.ownerDecisionInbox;
