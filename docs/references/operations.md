@@ -175,3 +175,7 @@ Checkouts follow their git branch; the Pine app ships releases only.
 | Event arrives, no task starts | See [events.md](events.md) and [sources.md](sources.md). |
 | Agent stops after every step | Use `/goal <objective>` ([agents.md](agents.md)). |
 | Goal pauses: `gave no verdict` | Judge missed `limits.goalJudgeTimeout` (default `90s`) or format: `/goal resume`, or set `defaults.judge`. |
+
+## Clients of a supervised daemon
+
+Set `PINE_ATTACH_ONLY=1` in the production CLI launcher when a service manager owns startup. The TUI and SSH desktop client can attach to the running daemon. During an outage they report that the managed service is offline. The supervisor starts it with its installed modules and credentials.

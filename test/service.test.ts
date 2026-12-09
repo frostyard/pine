@@ -66,14 +66,26 @@ async function standIn(
 }
 
 /** Runs `pine service` and resolves with its one line, and with how it ended. */
-async function service(home: string) {
-	const child = spawn(process.execPath, [CLI, "service", "--home", home], { stdio: ["pipe", "pipe", "pipe"] });
+async function service(home: string, env = process.env) {
+	const child = spawn(process.execPath, [CLI, "service", "--home", home], { stdio: ["pipe", "pipe", "pipe"], env });
 	let out = "";
 	child.stdout!.on("data", (d) => (out += d));
 	const exit = new Promise<number | null>((r) => child.once("exit", (code) => r(code)));
 	await until(() => out.includes("\n"), 10_000, "pine service to answer");
 	return { said: JSON.parse(out.split("\n")[0]), exit: await exit };
 }
+
+test("an attach-only client leaves an offline managed home stopped", async () => {
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {} }, start: false });
+	try {
+		const { said, exit } = await service(h.home, { ...process.env, PINE_ATTACH_ONLY: "1" });
+		assert.equal(exit, 1);
+		assert.match(said.error, /managed pine .* is offline/);
+		assert.equal(said.token, undefined);
+	} finally {
+		await h.close();
+	}
+});
 
 // What `pine version` says of this pine: in a checkout, the release tag it stands on.
 const ownVersion = versionOf(path.resolve(import.meta.dirname, ".."));

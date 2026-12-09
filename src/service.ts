@@ -143,6 +143,7 @@ export async function ensureDaemon(cfg: PineConfig, attachTimeoutMs = ATTACH_TIM
 		const version = typeof status.version === "string" ? status.version : undefined;
 		return { base, token, mode: "attached", started: false, version, stop: async () => {} };
 	}
+	if (process.env.PINE_ATTACH_ONLY === "1") throw new Error(`The managed pine at ${base} is offline. Reconnect when its service is ready.`);
 	const cleanup: Array<() => Promise<void> | void> = [];
 	let mode: Service["mode"] = "embedded daemon";
 	// A provider called "dev" is the claude -p stand-in; bring it up too if nothing serves it.
